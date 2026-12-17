@@ -164,6 +164,16 @@ func (s *Service) DownloadFolders(ctx context.Context) []string {
 	return ps
 }
 
+// DownloadFoldersForKind lists the Downloader folders that can feed Library
+// folders of kind (movie, show or music), for hardlink checks.
+func (s *Service) DownloadFoldersForKind(ctx context.Context, kind string) []string {
+	ps, err := DownloadPathsForKind(ctx, s.Store.Read(), kind, s.SavePath)
+	if err != nil {
+		log.Printf("library: downloader paths: %v", err)
+	}
+	return ps
+}
+
 // Add adds a movie and queues its details refresh, which is followed by a
 // folder scan and, when asked, a search (Radarr's order for a new movie).
 func (s *Service) Add(ctx context.Context, m metadata.Movie, opt AddOptions, by domain.Actor) (int64, int64, error) {
@@ -340,19 +350,30 @@ func (s *Service) handleCheckFolders(ctx context.Context, r *jobs.Run) error {
 	if err != nil {
 		return err
 	}
-	paths := s.DownloadFolders(ctx)
+	byKind := map[string][]string{}
+	for _, kind := range []string{"movie", "show", "music"} {
+		byKind[kind] = s.DownloadFoldersForKind(ctx, kind)
+	}
 	// A timed run only reads, so disks that sleep are not woken by probe
 	// writes. Run now, and a changed Downloader folder list, run the full
 	// write and hardlink test.
 	scheduled, _ := r.Job.Params["scheduled"].(bool)
 	byHand, _ := r.Job.Params["by_hand"].(bool)
-	key := strings.Join(paths, "|")
+	key := strings.Join([]string{
+		strings.Join(byKind["movie"], "|"),
+		strings.Join(byKind["show"], "|"),
+		strings.Join(byKind["music"], "|"),
+	}, "\n")
 	s.checkedMu.Lock()
 	quick := scheduled && !byHand && s.checkedOnce && s.checkedPaths == key
 	s.checkedMu.Unlock()
 	bad := 0
 	for i, f := range fs {
 		_ = r.Progress(ctx, float64(i)/float64(len(fs)), "checking "+f.Label)
+		paths, ok := byKind[f.Kind]
+		if !ok {
+			paths = s.DownloadFoldersForKind(ctx, f.Kind)
+		}
 		lf, changed, err := RecheckFolder(ctx, s.Store, f.ID, paths, JobActor(r), quick)
 		if err != nil {
 			return err

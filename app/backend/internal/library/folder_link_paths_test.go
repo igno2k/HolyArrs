@@ -87,7 +87,7 @@ func TestLinkPathsPerDisk(t *testing.T) {
 				t.Fatal(err)
 			}
 			lib := at(c.lib)
-			got := CheckFolder(lib, LinkPaths(ctx, s.Read(), lib, all, nil))
+			got := CheckFolder(lib, LinkPathsForKind(ctx, s.Read(), "", lib, all, nil))
 			if got.State != c.want {
 				t.Fatalf("state %q (%s), want %q", got.State, got.Reason, c.want)
 			}
@@ -143,7 +143,7 @@ func TestLinkPathsSkipsUsenet(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := CheckFolder(lib, LinkPaths(ctx, s.Read(), lib, all, nil)); got.State != c.want {
+			if got := CheckFolder(lib, LinkPathsForKind(ctx, s.Read(), "", lib, all, nil)); got.State != c.want {
 				t.Fatalf("state %q (%s), want %q", got.State, got.Reason, c.want)
 			}
 		})

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/database"
+	domain "github.com/HolyArrs/holyarrs/app/backend/internal/core/model"
 )
 
 func TestDoctorReportOnAFreshStore(t *testing.T) {
@@ -237,5 +238,58 @@ func TestDoctorHardlinkLineNeedsATest(t *testing.T) {
 	f.Linked = true
 	if got := f.Check(1, 1).Text; !strings.Contains(got, "hardlinks from downloads work") {
 		t.Fatal(got)
+	}
+}
+
+// TestCheckFoldersKindScopedHardlinks verifies doctor folder checks ignore
+// Downloaders whose Sources never feed that Library folder's kind.
+func TestCheckFoldersKindScopedHardlinks(t *testing.T) {
+	s, err := database.Open(t.TempDir(), database.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	root := t.TempDir()
+	moviesLib := filepath.Join(root, "movies")
+	musicLib := filepath.Join(root, "music")
+	audioIn := filepath.Join(root, "gone", "audio")
+	for _, p := range []string{moviesLib, musicLib} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		for _, row := range [][2]string{{moviesLib, "movie"}, {musicLib, "music"}} {
+			if _, err := tx.Exec(`INSERT INTO library_folders (created_at, created_by, updated_at, updated_by, path, kind, label, health, health_reason, same_disk_as)
+				VALUES ('2026-01-01T00:00:00Z', '{}', '2026-01-01T00:00:00Z', '{}', ?, ?, ?, 'ok', '', '[]')`, row[0], row[1], row[1]); err != nil {
+				return err
+			}
+		}
+		dl := domain.Downloader{Name: "Soulseek", Adapter: "plugin", Protocol: "soulseek", URL: "plugin://slskd", Category: "holyarrs", Priority: 1,
+			PathMap: []domain.PathMap{{Theirs: "/dl/audio", Ours: audioIn}}, AfterImport: "leave", State: "ok", Tags: []string{}}
+		if _, err := database.Insert(tx, "downloaders", &dl, domain.System); err != nil {
+			return err
+		}
+		src := domain.Source{Name: "Soulseek", Protocol: "soulseek", Format: "torznab", URL: "plugin://slskd", Priority: 25, State: "enabled",
+			Kinds: []string{"music"}, Categories: map[string][]int{}, Extra: map[string]string{}, Tags: []string{}, MultiLanguages: []string{}, NoLanguageLanguages: []string{}}
+		_, err := database.Insert(tx, "sources", &src, domain.System)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := CheckFolders(ctx, s.Read(), "", 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]string{}
+	for _, f := range fs {
+		states[f.Role] = f.State
+	}
+	if states["movie library"] != "ok" {
+		t.Fatalf("movie library state %q, want ok (all: %+v)", states["movie library"], fs)
+	}
+	if states["music library"] != "no_hardlink" {
+		t.Fatalf("music library state %q, want no_hardlink (all: %+v)", states["music library"], fs)
 	}
 }

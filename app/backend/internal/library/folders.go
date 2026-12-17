@@ -134,43 +134,6 @@ func DownloadPaths(ctx context.Context, db database.Lister, extra ...string) ([]
 	return out, nil
 }
 
-// RoutedPaths keeps the download folders that titles of a Library folder
-// with these new-title tags can come from. A path that only Downloaders the
-// tag routing never picks for those titles save into is left out, so a
-// Downloader on another disk does not mark the folder as copying. Every
-// other path (the save path, a path of a picked Downloader) stays, and all
-// stay when no Downloader would be picked or the list cannot be read.
-func RoutedPaths(ctx context.Context, db database.Lister, paths, tags []string) []string {
-	dls, err := database.Select[domain.Downloader](ctx, db, "downloaders", "state != 'disabled' AND removed = 0")
-	if err != nil {
-		return paths
-	}
-	picked := mediafiles.Downloaders(dls, tags, func(d domain.Downloader) []string { return d.Tags })
-	if len(picked) == 0 {
-		return paths
-	}
-	keep, other := map[string]bool{}, map[string]bool{}
-	for _, d := range picked {
-		for _, m := range d.PathMap {
-			keep[m.Ours] = true
-		}
-	}
-	for _, d := range dls {
-		for _, m := range d.PathMap {
-			if !keep[m.Ours] {
-				other[m.Ours] = true
-			}
-		}
-	}
-	var out []string
-	for _, p := range paths {
-		if !other[p] {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // MayMove says HolyArrs may change a Downloader's files. main sets it to
 // the importer's own rule; the default is the Downloader's own setting.
 var MayMove = func(d domain.Downloader) bool { return d.Writable }
@@ -178,78 +141,6 @@ var MayMove = func(d domain.Downloader) bool { return d.Writable }
 // movesFiles says imports from d move the files instead of linking them,
 // as the importer decides: a Usenet Downloader HolyArrs may change.
 func movesFiles(d domain.Downloader) bool { return d.Protocol == "usenet" && MayMove(d) }
-
-// LinkPaths is RoutedPaths for the Library folder at path, with one more
-// step: when one Downloader saves into several folders (often one per kind
-// of title, each on its own disk), the Library folder only needs hardlinks
-// from one of them, so that Downloader's folders are left out once one of
-// them links. Each import still links from the folder it really used, and
-// copies when that fails, as Sonarr and Radarr do. A path map does not say
-// which kind of title each folder holds, so a folder of the other kind that
-// links is enough here too.
-func LinkPaths(ctx context.Context, db database.Lister, path string, paths, tags []string) []string {
-	paths = RoutedPaths(ctx, db, paths, tags)
-	dls, err := database.Select[domain.Downloader](ctx, db, "downloaders", "state != 'disabled' AND removed = 0")
-	if err != nil {
-		return paths
-	}
-	in := map[string]bool{}
-	for _, p := range paths {
-		in[p] = true
-	}
-	// Usenet files are moved, not hardlinked (nothing seeds them), so a
-	// folder only such Downloaders save into does not need hardlinks, as in
-	// Sonarr and Radarr (#1906). A read-only one keeps its files, so its
-	// imports still link and its folders still count.
-	usenet, linked := map[string]bool{}, map[string]bool{}
-	for _, d := range dls {
-		for _, m := range d.PathMap {
-			if movesFiles(d) {
-				usenet[m.Ours] = true
-			} else {
-				linked[m.Ours] = true
-			}
-		}
-	}
-	drop, alone := map[string]bool{}, map[string]bool{}
-	for p := range usenet {
-		if !linked[p] {
-			drop[p] = true
-		}
-	}
-	for _, d := range dls {
-		if movesFiles(d) {
-			continue
-		}
-		var own []string
-		for _, m := range d.PathMap {
-			if in[m.Ours] {
-				own = append(own, m.Ours)
-			}
-		}
-		if len(own) < 2 {
-			for _, p := range own {
-				alone[p] = true
-			}
-			continue
-		}
-		for _, p := range own {
-			if ok, _ := canLink(p, path); ok {
-				for _, q := range own {
-					drop[q] = true
-				}
-				break
-			}
-		}
-	}
-	var out []string
-	for _, p := range paths {
-		if !drop[p] || alone[p] && !usenet[p] {
-			out = append(out, p)
-		}
-	}
-	return out
-}
 
 // Folder errors.
 var (
@@ -349,7 +240,7 @@ func AddFolder(ctx context.Context, s *database.Store, in FolderInput, downloadP
 	if in.LookOnly {
 		h = checkLookOnly(in.Path)
 	} else {
-		h = CheckFolder(in.Path, LinkPaths(ctx, s.Read(), in.Path, downloadPaths, mediafiles.CleanTags(in.NewTitleTags)))
+		h = CheckFolder(in.Path, LinkPathsForKind(ctx, s.Read(), in.Kind, in.Path, downloadPaths, mediafiles.CleanTags(in.NewTitleTags)))
 	}
 	if h.State == "missing" {
 		return lf, ErrFolderAbsent
@@ -730,7 +621,7 @@ func RecheckFolder(ctx context.Context, s *database.Store, id int64, downloadPat
 	if lf.LookOnly {
 		h = checkLookOnly(lf.Path)
 	} else {
-		h = CheckFolder(lf.Path, LinkPaths(ctx, s.Read(), lf.Path, downloadPaths, TagsFromFolder(lf)))
+		h = CheckFolder(lf.Path, LinkPathsForKind(ctx, s.Read(), lf.Kind, lf.Path, downloadPaths, TagsFromFolder(lf)))
 	}
 	changed = h.State != lf.Health || h.Reason != lf.HealthReason
 	now := time.Now().UTC()

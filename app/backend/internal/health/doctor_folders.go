@@ -118,11 +118,13 @@ func CheckFolders(ctx context.Context, db database.Lister, savePath string, budg
 	out := make([]Folder, 0, len(libs)+len(downloads))
 	links := make([][]string, 0, len(libs)+len(downloads))
 	routed := map[string][]string{} // a Library folder's new-title tags
+	kinds := map[string]string{}    // a Library folder's kind (movie, show or music)
 	lookOnly := map[string]bool{}   // nothing is written there, so only being there counts
 	if db != nil {
 		if lfs, err := database.Select[mediafiles.LibraryFolder](ctx, db, "library_folders", "stand_in = 0"); err == nil {
 			for _, lf := range lfs {
 				routed[lf.Path] = library.TagsFromFolder(lf)
+				kinds[lf.Path] = lf.Kind
 				lookOnly[lf.Path] = lf.LookOnly
 			}
 		}
@@ -143,7 +145,7 @@ func CheckFolders(ctx context.Context, db database.Lister, savePath string, budg
 	for i, f := range out {
 		go func() {
 			if tags, ok := routed[f.Path]; ok && f.Role != "downloads" && !lookOnly[f.Path] {
-				links[i] = library.LinkPaths(ctx, db, f.Path, downloads, tags)
+				links[i] = library.LinkPathsForKind(ctx, db, kinds[f.Path], f.Path, downloads, tags)
 			}
 			h := library.CheckUse(mediafiles.LibraryFolder{Path: f.Path, LookOnly: lookOnly[f.Path] && f.Role != "downloads"}, links[i])
 			f.Linked = !lookOnly[f.Path] && slices.ContainsFunc(links[i], func(p string) bool { return p != "" })
